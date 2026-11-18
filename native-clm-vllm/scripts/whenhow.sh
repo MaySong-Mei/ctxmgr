@@ -8,9 +8,14 @@
 # plus actors 2B/4B/9B with a 27B manager (seeds 42-45). The source is frozen into ROOT.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-mode=${1:?usage: whenhow.sh submit|extra BASE_SUITE [ROOT]}
+mode=${1:?usage: whenhow.sh submit|extra|reminder BASE_SUITE [ROOT]}
 base=${2:?BASE_SUITE}
-[[ "$mode" == submit || "$mode" == extra ]] || { echo "Unknown mode: $mode" >&2; exit 2; }
+[[ "$mode" == submit || "$mode" == extra || "$mode" == reminder ]] \
+    || { echo "Unknown mode: $mode" >&2; exit 2; }
+# reminder: clm_self_reminder for actors 2B-27B on seeds 42-49. Seeds 46-49 reuse the
+# instances of the extra-seeds root given in EXTRA_INSTANCES.
+[[ "$mode" != reminder || -d "${EXTRA_INSTANCES:-}" ]] \
+    || { echo "reminder mode needs EXTRA_INSTANCES=<extra root>/instances" >&2; exit 1; }
 [[ -f "$base/ready.json" ]] || { echo "Base suite is not ready: $base" >&2; exit 1; }
 root=${3:-$(dirname "$base")/whenhow-$(date -u +%Y%m%dT%H%M%SZ)}
 [[ ! -e "$root" ]] || { echo "Refusing to reuse existing root: $root" >&2; exit 1; }
@@ -29,6 +34,15 @@ submit() {
     printf '%s\t%s\t%s\t%s\n' "$actor" "$manager" "$seed" "$id" >> "$root/jobs.tsv"
 }
 after="" instances="" seeds="42 43 44 45"
+if [[ "$mode" == reminder ]]; then
+    export WHENHOW_CONDITIONS=clm_self_reminder
+    for seed in 42 43 44 45 46 47 48 49; do
+        instances=""
+        (( seed >= 46 )) && instances="$EXTRA_INSTANCES"
+        for actor in 2B 4B 9B 27B; do submit "$actor" same "$seed"; done
+    done
+    echo "Root: $root"; column -t "$root/jobs.tsv"; exit 0
+fi
 if [[ "$mode" == extra ]]; then
     after=$(sbatch --parsable --job-name=whenhow-instances --output="$root/logs/%x-%j.out" \
         "$root/source/slurm/whenhow_instances.sbatch" "$root" "$base")

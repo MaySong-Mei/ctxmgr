@@ -283,6 +283,46 @@ class WhenHowTests(unittest.TestCase):
         )
         self.assertNotIn("manager_mode", plain.agent.kwargs)
 
+    def test_reminder_states_what_is_left_and_escalates(self):
+        msg = self.w.reminder_message
+        low = msg(0.25, 7680, 30720, "edit")
+        self.assertIn("~25%", low)
+        self.assertIn("about 75% is left", low)
+        self.assertIn("No action needed", low)
+        self.assertIn("When the step in progress is done", msg(0.5, 15360, 30720, "edit"))
+        self.assertIn("now.", msg(0.75, 23040, 30720, "edit"))
+        urgent = msg(1.0, 27648, 30720, "request", urgent=True)
+        self.assertIn("URGENT", urgent)
+        self.assertIn(f"echo {self.w.REQUEST_MARKER}", urgent)
+        with self.assertRaises(KeyError):
+            msg(0.5, 1, 2, "nope")
+
+    def test_reminder_stream_replaces_nudge_texts_and_turns_nudges_on(self):
+        agent = self.make(self.w.ReminderStream, **self.w.REMINDER_KWARGS)
+        budget = agent._budget
+        self.assertEqual(agent.nudge_ratios, [0.25, 0.5, 0.75])
+        self.assertTrue(budget.nudge_message(0.75, 23000).startswith("CONTEXT BUDGET REMINDER:"))
+        self.assertIn("LIVE_CTX_MAIN.txt", budget.nudge_message(0.75, 23000))
+        self.assertIn("URGENT", budget.persistent_nudge_message(28000))
+        with self.assertRaises(ValueError):
+            self.make(self.w.ReminderStream, reminder_action="nope")
+
+    def test_trial_config_turns_reminders_on_only_for_that_condition(self):
+        from ctxmgr.harness import clm_upstream
+
+        task = self.logs / "task"
+        task.mkdir()
+        cfg = clm_upstream.trial_config(
+            task, self.logs / "o1", model="m", base_url="http://b/v1", condition="clm_self_reminder"
+        )
+        self.assertEqual(cfg.agent.import_path, "ctxmgr.harness.clm_whenhow:ReminderStream")
+        self.assertEqual(cfg.agent.kwargs["nudge_ratios"], "0.25,0.5,0.75")
+        self.assertEqual(cfg.agent.kwargs["skill"], "none")
+        plain = clm_upstream.trial_config(
+            task, self.logs / "o2", model="m", base_url="http://b/v1", condition="clm_self_noskill"
+        )
+        self.assertNotIn("nudge_ratios", plain.agent.kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

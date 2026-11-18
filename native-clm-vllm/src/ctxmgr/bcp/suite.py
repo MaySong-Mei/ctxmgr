@@ -36,7 +36,7 @@ from ctxmgr.harness.clm_vllm_suite import (
 
 from .agent import CONDITIONS
 
-MANAGED = {"mgr_fixed", "mgr_request", "mgr_watch"}
+MANAGED = {"mgr_fixed", "mgr_request", "mgr_watch", "mgr_request_reminder"}
 
 
 def question_ids(data: Path) -> list[str]:

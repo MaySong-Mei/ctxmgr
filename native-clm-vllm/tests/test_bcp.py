@@ -104,7 +104,7 @@ class AgentTests(unittest.TestCase):
                 instance, _ = self.build(condition)
                 self.assertEqual(instance.max_steps, 100)
                 self.assertEqual(instance._budget.strict_target, 28672 - 2048)
-                nudged = condition == "clm_self"
+                nudged = condition in ("clm_self", "mgr_request_reminder")
                 self.assertEqual(bool(instance.nudge_ratios), nudged)
 
     def test_trigger_is_sixty_percent_of_the_enforced_budget(self):

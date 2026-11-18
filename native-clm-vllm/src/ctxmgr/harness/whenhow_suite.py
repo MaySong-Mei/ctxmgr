@@ -60,7 +60,9 @@ def alias(size: str) -> str:
     return f"Qwen3.5-{size}-BF16"
 
 
-def plan(actor: str, manager: str, seed: int) -> list[dict]:
+def plan(actor: str, manager: str, seed: int, only: tuple[str, ...] | None = None) -> list[dict]:
+    """Episodes of one job. ``only`` replaces the default condition list (e.g. a
+    follow-up condition run on its own root); manager conditions need a manager job."""
     if actor not in SIZES:
         raise ValueError(f"actor must be one of {SIZES}")
     if manager == "same":
@@ -71,6 +73,15 @@ def plan(actor: str, manager: str, seed: int) -> list[dict]:
         conditions = MANAGER_CONDITIONS
     else:
         raise ValueError("manager must be 'same', or '27B' for a smaller actor")
+    if only:
+        from .clm_upstream import CONDITIONS as KNOWN
+
+        unknown = [c for c in only if c not in KNOWN]
+        if unknown:
+            raise ValueError(f"unknown conditions {unknown}")
+        if manager != "same" and any(c not in MANAGER_CONDITIONS for c in only):
+            raise ValueError("a 27B-manager job runs only manager conditions")
+        conditions = tuple(only)
     if seed not in SEEDS + EXTRA_SEEDS:
         raise ValueError(f"seed must be one of {SEEDS + EXTRA_SEEDS}")
     rows = []
@@ -234,11 +245,17 @@ def episode_argv(row: dict, *, instance: Path, out: Path, ready: dict, models: d
 
 
 def job(
-    base_suite: Path, root: Path, actor: str, manager: str, seed: int, instances: Path | None = None
+    base_suite: Path,
+    root: Path,
+    actor: str,
+    manager: str,
+    seed: int,
+    instances: Path | None = None,
+    conditions: tuple[str, ...] | None = None,
 ) -> int:
     base_suite, root = base_suite.resolve(), root.resolve()
     ready = validate_ready(base_suite, verify_image=True)
-    rows = plan(actor, manager, seed)
+    rows = plan(actor, manager, seed, conditions)
     instances = (instances or base_suite / "shared" / "instances").resolve()
     for row in rows:
         if not (instances / row["name"]).is_dir():
@@ -401,13 +418,23 @@ def main(argv=None) -> int:
     run.add_argument("--manager", choices=("same", LARGE_MANAGER), required=True)
     run.add_argument("--seed", type=int, choices=SEEDS + EXTRA_SEEDS, required=True)
     run.add_argument("--instances", type=Path, help="default: the base suite's shared instances")
+    run.add_argument("--conditions", help="comma-separated; default: the job's standard list")
     make = commands.add_parser("instances")
     make.add_argument("--out", type=Path, required=True)
     show = commands.add_parser("collect")
     show.add_argument("--root", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "job":
-        return job(args.base_suite, args.root, args.actor, args.manager, args.seed, args.instances)
+        only = tuple(c.strip() for c in (args.conditions or "").split(",") if c.strip())
+        return job(
+            args.base_suite,
+            args.root,
+            args.actor,
+            args.manager,
+            args.seed,
+            args.instances,
+            only or None,
+        )
     if args.command == "instances":
         made = make_instances(args.out, EXTRA_SEEDS)
         print(json.dumps({"instances": len(made)}))

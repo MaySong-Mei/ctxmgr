@@ -39,6 +39,11 @@ CONDITIONS = {
     "mgr_fixed": ("ctxmgr.harness.clm_whenhow:ManagedStream", "none"),
     "mgr_request": ("ctxmgr.harness.clm_whenhow:ManagedStream", "none"),
     "mgr_watch": ("ctxmgr.harness.clm_whenhow:ManagedStream", "none"),
+    "clm_self_reminder": ("ctxmgr.harness.clm_whenhow:ReminderStream", "none"),
+}
+# Extra agent kwargs per condition (budget reminders turn the harness nudges on).
+CONDITION_KWARGS = {
+    "clm_self_reminder": {"nudge_ratios": "0.25,0.5,0.75", "persistent_nudge_ratio": 0.9},
 }
 MANAGER_MODES = {"mgr_fixed": "fixed", "mgr_request": "request", "mgr_watch": "watch"}
 # Who decides when / who edits, recorded with every episode.
@@ -50,6 +55,7 @@ EDIT_TRIGGERS = {
     "mgr_fixed": "harness_trigger_manager_edits",
     "mgr_request": "actor_request_manager_edits",
     "mgr_watch": "manager_watch_manager_edits",
+    "clm_self_reminder": "self_initiated_bash_with_reminders",
 }
 
 
@@ -165,6 +171,7 @@ def trial_config(
                     "skill": skill,
                     "skills_dir": str(ASSETS / "skills"),
                     **settings["profile_overrides"],
+                    **CONDITION_KWARGS.get(condition, {}),
                     **manager_kwargs,
                 },
             },

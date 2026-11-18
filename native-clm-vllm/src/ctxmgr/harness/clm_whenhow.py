@@ -19,6 +19,8 @@ Conditions (see ``CONDITIONS`` in ``clm_upstream``):
                       (actor: when, manager: how).
 ``mgr_watch``         a manager looks after every 4,096 tokens of growth and decides
                       whether to edit (manager: when + how).
+``clm_self_reminder`` ``clm_self_noskill`` plus budget reminders at 25/50/75% and from
+                      90% that say how much context is left (actor: when + how, prompted).
 
 A same-size manager is a separate session of the actor's own server; a larger manager
 is another server. Manager calls never reuse the actor's conversation, so they cannot
@@ -58,6 +60,63 @@ _MANAGED_NOTE = (
     "\n[LIVE_CTX_MAIN.txt: edit NOT applied — in this run a separate manager maintains "
     "your context.]"
 )
+
+
+# Budget reminders: the tiers of the paper's BrowseComp-Plus nudges (25/50/75% plus a
+# persistent one from 90%), with task-neutral wording that states how much is left.
+REMINDER_KWARGS = {"nudge_ratios": "0.25,0.5,0.75", "persistent_nudge_ratio": 0.9}
+REMINDER_ACTIONS = {
+    "edit": "compact your context by editing /tmp/.live_ctx/LIVE_CTX_MAIN.txt",
+    "request": f"ask your manager to compact it by running `echo {REQUEST_MARKER}`",
+}
+
+
+def reminder_message(
+    tier: float, tokens: int, limit: int, action: str, urgent: bool = False
+) -> str:
+    """One reminder: current use, what is left, and (from 50%) what to do about it."""
+    act = REMINDER_ACTIONS[action]
+    used = round(100 * tokens / limit) if limit else 0
+    left = max(0, 100 - used)
+    state = f"you are using ~{used}% of your context limit ({tokens}/{limit} tokens); about {left}% is left."
+    if urgent:
+        return (
+            f"CONTEXT BUDGET REMINDER (URGENT): {state} You are about to be cut off. This "
+            f"turn, {act} and do nothing else. If you cross the limit you get one final "
+            "turn and then the session ends."
+        )
+    if tier <= 0.25:
+        return f"CONTEXT BUDGET REMINDER: {state} No action needed yet."
+    if tier <= 0.5:
+        return f"CONTEXT BUDGET REMINDER: {state} When the step in progress is done, {act}."
+    return f"CONTEXT BUDGET REMINDER: {state} You are close to the limit: {act} now."
+
+
+class ReminderMixin:
+    """Replaces the harness's nudge texts with ``reminder_message``.
+
+    The harness still decides when a reminder fires (``nudge_ratios`` and
+    ``persistent_nudge_ratio``, see ``REMINDER_KWARGS``); this changes only the words.
+    ``reminder_action`` is what the actor can do: ``edit`` its context file, or
+    ``request`` a manager (``mgr_request``).
+    """
+
+    def __init__(self, *args: Any, reminder_action: str = "edit", **kwargs: Any) -> None:
+        if reminder_action not in REMINDER_ACTIONS:
+            raise ValueError(f"reminder_action must be one of {tuple(REMINDER_ACTIONS)}")
+        super().__init__(*args, **kwargs)
+        self.reminder_action = reminder_action
+        budget = self._budget
+        limit = budget.strict_target
+
+        def nudge(frac: float, tokens: int) -> str:
+            return reminder_message(frac, tokens, limit, reminder_action)
+
+        def persistent(tokens: int, ratio: float | None = None) -> str:
+            return reminder_message(1.0, tokens, limit, reminder_action, urgent=True)
+
+        budget.nudge_message = nudge
+        budget.persistent_nudge_message = persistent
 
 
 def _editing_guidance() -> str:
@@ -509,6 +568,10 @@ def render_for_tests(messages: list[dict[str, Any]], protect: int = 2) -> str:
 
 class FixedTriggerStream(FixedTriggerMixin, ClmStream):
     """Harness-timed self-management on ContextBench."""
+
+
+class ReminderStream(ReminderMixin, ClmStream):
+    """``clm_self_reminder``: unaided self-management (no recipe) plus budget reminders."""
 
 
 class ManagedStream(ManagedMixin, ClmStream):

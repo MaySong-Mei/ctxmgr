@@ -32,4 +32,4 @@ source "$root/source/slurm/clm_env.sh"
 printf 'whenhow job %s on %s: actor=%s manager=%s seed=%s\n' "$SLURM_JOB_ID" "$host" "$actor" "$manager" "$seed"
 exec "$client_python" -m ctxmgr.harness.whenhow_suite job \
     --base-suite "$base" --root "$root" --actor "$actor" --manager "$manager" --seed "$seed" \
-    ${instances:+--instances "$instances"}
+    ${instances:+--instances "$instances"} ${WHENHOW_CONDITIONS:+--conditions "$WHENHOW_CONDITIONS"}

@@ -25,7 +25,12 @@ from typing import Any
 
 from clm_harness.clm_agent.harness import ClmAgent
 
-from ctxmgr.harness.clm_whenhow import FixedTriggerMixin, ManagedMixin
+from ctxmgr.harness.clm_whenhow import (
+    REMINDER_KWARGS,
+    FixedTriggerMixin,
+    ManagedMixin,
+    ReminderMixin,
+)
 
 APP = "/app"
 ANSWER_FILE = f"{APP}/answer.txt"
@@ -62,6 +67,13 @@ CONDITIONS: dict[str, tuple[str, dict, str | None]] = {
     "mgr_fixed": ("BcpManaged", NO_NUDGES, "fixed"),
     "mgr_request": ("BcpManaged", NO_NUDGES, "request"),
     "mgr_watch": ("BcpManaged", NO_NUDGES, "watch"),
+    # Request-mode manager plus reminders that tell the actor how much context is left
+    # and to ask the manager (the paper's nudge tiers, task-neutral wording).
+    "mgr_request_reminder": (
+        "BcpManagedReminder",
+        {**REMINDER_KWARGS, "reminder_action": "request"},
+        "request",
+    ),
 }
 
 TOOL_SCRIPT = r'''#!/usr/bin/env python3
@@ -154,6 +166,12 @@ class BcpManaged(BcpToolsMixin, ManagedMixin, ClmAgent):
     @staticmethod
     def name() -> str:
         return "clm-bcp-managed"
+
+
+class BcpManagedReminder(BcpToolsMixin, ReminderMixin, ManagedMixin, ClmAgent):
+    @staticmethod
+    def name() -> str:
+        return "clm-bcp-managed-reminder"
 
 
 def load_question(data: Path, query_id: str) -> dict:

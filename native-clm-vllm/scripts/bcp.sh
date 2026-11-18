@@ -52,6 +52,23 @@ grid)
     done
     grep '^grid' "$root/jobs.tsv" | column -t
     ;;
+reminder)
+    # mgr_request_reminder on 100 questions: 9B and 27B with same-size managers, 9B with
+    # a 27B manager; waits for the root's prepare job when it is still queued.
+    root=${2:?ROOT}; base=$(cat "$root/BASE")
+    prep=$(awk -F'\t' '$1 == "prepare" {print $2}' "$root/jobs.tsv" | tail -1)
+    dep=""; squeue -h -j "$prep" 2>/dev/null | grep -q . && dep="--dependency=afterok:$prep"
+    for ((s = 0; s < 4; s++)); do
+        q="$((s * 25)):$((s * 25 + 25))"
+        for spec in "9B same" "9B 27B" "27B same"; do
+            set -- $spec
+            id=$(submit $dep --job-name="bcp-$1-$2-reminder-$q" "$root/source/slurm/bcp_job.sbatch" \
+                "$root" "$base" "$1" "$2" mgr_request_reminder "$q" 6)
+            printf 'reminder\t%s\t%s\t%s\t%s\n' "$1" "$2" "$q" "$id" >> "$root/jobs.tsv"
+        done
+    done
+    grep '^reminder' "$root/jobs.tsv" | column -t
+    ;;
 judge)
     root=${2:?ROOT}; base=$(cat "$root/BASE")
     id=$(submit --job-name=bcp-judge "$root/source/slurm/bcp_judge.sbatch" "$root" "$base")

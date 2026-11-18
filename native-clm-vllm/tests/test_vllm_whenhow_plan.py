@@ -30,6 +30,15 @@ class WhenHowPlanTests(unittest.TestCase):
                 total += len(big)
         self.assertEqual(total, 464)
 
+    def test_condition_override(self):
+        rows = suite.plan("4B", "same", 47, ("clm_self_reminder",))
+        self.assertEqual({row["tag"] for row in rows}, {"clm_self_reminder"})
+        self.assertEqual(len(rows), 4)
+        with self.assertRaises(ValueError):
+            suite.plan("4B", "27B", 42, ("clm_self_reminder",))
+        with self.assertRaises(ValueError):
+            suite.plan("4B", "same", 42, ("no_such_condition",))
+
     def test_added_seeds_carry_matched_controls(self):
         rows = suite.plan("4B", "same", 47)
         tags = {row["tag"] for row in rows}
