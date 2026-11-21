@@ -323,6 +323,25 @@ class WhenHowTests(unittest.TestCase):
         )
         self.assertNotIn("nudge_ratios", plain.agent.kwargs)
 
+    def test_drop_all_clears_everything_after_the_task_and_keeps_new_input(self):
+        agent = self.make(self.w.DropAllStream)
+        agent._live.append({"role": "assistant", "content": "working"})
+        agent._live.append({"role": "user", "content": "=== chunk 2 ==="})
+        before = agent._tokens()
+        self.assertGreater(before, agent.trigger_tokens)
+        self.run_async(agent.before_iteration(None))
+        live = agent._live
+        self.assertEqual([m["content"] for m in live[:2]], ["system prompt", "task instruction"])
+        self.assertEqual(live[2]["content"], self.w.DROP_MESSAGE)
+        self.assertEqual(live[3]["content"], "=== chunk 2 ===")
+        self.assertEqual(len(live), 4)
+        event = agent.events[-1]
+        self.assertEqual(event["kind"], "drop_all")
+        self.assertLess(event["tokens_after"], before)
+        # Below the re-fire point nothing happens.
+        self.run_async(agent.before_iteration(None))
+        self.assertEqual(len(agent.events), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

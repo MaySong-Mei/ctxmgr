@@ -27,6 +27,7 @@ from clm_harness.clm_agent.harness import ClmAgent
 
 from ctxmgr.harness.clm_whenhow import (
     REMINDER_KWARGS,
+    DropAllMixin,
     FixedTriggerMixin,
     ManagedMixin,
     ReminderMixin,
@@ -69,6 +70,8 @@ CONDITIONS: dict[str, tuple[str, dict, str | None]] = {
     "mgr_watch": ("BcpManaged", NO_NUDGES, "watch"),
     # Request-mode manager plus reminders that tell the actor how much context is left
     # and to ask the manager (the paper's nudge tiers, task-neutral wording).
+    # Naive baseline: at 60% of the budget the harness deletes everything after the task.
+    "drop_all": ("BcpDropAll", NO_NUDGES, None),
     "mgr_request_reminder": (
         "BcpManagedReminder",
         {**REMINDER_KWARGS, "reminder_action": "request"},
@@ -168,6 +171,12 @@ class BcpManaged(BcpToolsMixin, ManagedMixin, ClmAgent):
         return "clm-bcp-managed"
 
 
+class BcpDropAll(BcpToolsMixin, DropAllMixin, ClmAgent):
+    @staticmethod
+    def name() -> str:
+        return "clm-bcp-drop-all"
+
+
 class BcpManagedReminder(BcpToolsMixin, ReminderMixin, ManagedMixin, ClmAgent):
     @staticmethod
     def name() -> str:
@@ -219,6 +228,8 @@ def build_task(question: str, out: Path, image: str) -> Path:
 def agent_kwargs(condition: str, args: argparse.Namespace) -> tuple[str, dict]:
     class_name, extra, mode = CONDITIONS[condition]
     kwargs = {**BCP_KWARGS, **extra, "api_base": args.base_url, "search_url": args.search_url}
+    if os.environ.get("BCP_BUDGET"):  # context-window sweep; nudges and triggers scale with it
+        kwargs["context_budget_tokens"] = int(os.environ["BCP_BUDGET"])
     if mode is not None:
         kwargs.update(
             manager_mode=mode,

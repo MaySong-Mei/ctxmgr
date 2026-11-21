@@ -107,6 +107,17 @@ class AgentTests(unittest.TestCase):
                 nudged = condition in ("clm_self", "mgr_request_reminder")
                 self.assertEqual(bool(instance.nudge_ratios), nudged)
 
+    def test_budget_override_for_the_context_sweep(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {"BCP_BUDGET": "16384"}):
+            instance, kwargs = self.build("mgr_fixed")
+        self.assertEqual(kwargs["context_budget_tokens"], 16384)
+        self.assertEqual(instance._budget.strict_target, 16384 - 2048)
+        self.assertEqual(instance.trigger_tokens, round(0.6 * (16384 - 2048)))
+        drop, _ = self.build("drop_all")
+        self.assertEqual(drop.trigger_tokens, round(0.6 * (28672 - 2048)))
+
     def test_trigger_is_sixty_percent_of_the_enforced_budget(self):
         instance, _ = self.build("clm_fixed")
         self.assertEqual(instance.trigger_tokens, round(0.6 * (28672 - 2048)))

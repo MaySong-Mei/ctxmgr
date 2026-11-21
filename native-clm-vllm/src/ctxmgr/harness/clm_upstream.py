@@ -40,6 +40,7 @@ CONDITIONS = {
     "mgr_request": ("ctxmgr.harness.clm_whenhow:ManagedStream", "none"),
     "mgr_watch": ("ctxmgr.harness.clm_whenhow:ManagedStream", "none"),
     "clm_self_reminder": ("ctxmgr.harness.clm_whenhow:ReminderStream", "none"),
+    "drop_all": ("ctxmgr.harness.clm_whenhow:DropAllStream", "none"),
 }
 # Extra agent kwargs per condition (budget reminders turn the harness nudges on).
 CONDITION_KWARGS = {
@@ -56,6 +57,7 @@ EDIT_TRIGGERS = {
     "mgr_request": "actor_request_manager_edits",
     "mgr_watch": "manager_watch_manager_edits",
     "clm_self_reminder": "self_initiated_bash_with_reminders",
+    "drop_all": "harness_trigger_drop_all",
 }
 
 

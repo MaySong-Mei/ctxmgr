@@ -69,6 +69,28 @@ reminder)
     done
     grep '^reminder' "$root/jobs.tsv" | column -t
     ;;
+run)
+    # Any conditions on 100 questions (4 shards of 25). SPECS are "ACTOR MANAGER" pairs.
+    # Set BCP_BUDGET (and BCP_SNIPPET_TOKENS / BCP_DOC_TOKENS for small budgets) in the
+    # environment for the context-window sweep; the jobs inherit it. Example:
+    #   BCP_BUDGET=16384 BCP_SNIPPET_TOKENS=256 BCP_DOC_TOKENS=4096 \
+    #     bash scripts/bcp.sh run ROOT clm_self "9B same" "27B same"
+    root=${2:?ROOT}; conds=${3:?CONDITIONS}; shift 3; specs=("$@"); base=$(cat "$root/BASE")
+    printf 'env\tBCP_BUDGET=%s\tBCP_SNIPPET_TOKENS=%s\tBCP_DOC_TOKENS=%s\n' \
+        "${BCP_BUDGET:-}" "${BCP_SNIPPET_TOKENS:-}" "${BCP_DOC_TOKENS:-}" >> "$root/jobs.tsv"
+    prep=$(awk -F'\t' '$1 == "prepare" {print $2}' "$root/jobs.tsv" | tail -1)
+    dep=""; squeue -h -j "$prep" 2>/dev/null | grep -q . && dep="--dependency=afterok:$prep"
+    for ((s = 0; s < 4; s++)); do
+        q="$((s * 25)):$((s * 25 + 25))"
+        for spec in "${specs[@]}"; do
+            set -- $spec
+            id=$(submit $dep --job-name="bcp-$1-$2-${conds//,/+}-$q" \
+                "$root/source/slurm/bcp_job.sbatch" "$root" "$base" "$1" "$2" "$conds" "$q" 6)
+            printf 'run\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$conds" "$q" "$id" >> "$root/jobs.tsv"
+        done
+    done
+    grep -E '^(run|env)' "$root/jobs.tsv" | column -t
+    ;;
 judge)
     root=${2:?ROOT}; base=$(cat "$root/BASE")
     id=$(submit --job-name=bcp-judge "$root/source/slurm/bcp_judge.sbatch" "$root" "$base")

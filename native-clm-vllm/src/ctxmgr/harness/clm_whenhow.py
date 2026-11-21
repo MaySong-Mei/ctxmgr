@@ -19,6 +19,8 @@ Conditions (see ``CONDITIONS`` in ``clm_upstream``):
                       (actor: when, manager: how).
 ``mgr_watch``         a manager looks after every 4,096 tokens of growth and decides
                       whether to edit (manager: when + how).
+``drop_all``          baseline: the actor cannot edit; at the trigger the harness deletes
+                      everything after the task statement (no model decides anything).
 ``clm_self_reminder`` ``clm_self_noskill`` plus budget reminders at 25/50/75% and from
                       90% that say how much context is left (actor: when + how, prompted).
 
@@ -55,6 +57,14 @@ REQUEST_MARKER = "REQUEST_COMPACTION"
 _CLOSED_NOTE = (
     "\n[LIVE_CTX_MAIN.txt: edit NOT applied — in this run context edits are applied "
     "only when the harness asks you to compact.]"
+)
+_DROP_NOTE = (
+    "\n[LIVE_CTX_MAIN.txt: edit NOT applied — in this run you cannot edit your context; "
+    "the harness clears it when it fills up.]"
+)
+DROP_MESSAGE = (
+    "[HARNESS] Your context filled up, so everything after the task statement was deleted, "
+    "including your earlier work in this conversation. Continue the task from here."
 )
 _MANAGED_NOTE = (
     "\n[LIVE_CTX_MAIN.txt: edit NOT applied — in this run a separate manager maintains "
@@ -340,6 +350,58 @@ class FixedTriggerMixin(WhenHowMixin):
             )
 
 
+class DropAllMixin(WhenHowMixin):
+    """``drop_all``: the naive baseline. The actor's edits are not applied; when the
+    context passes the trigger (60% of the budget, as for the other harness-timed
+    conditions) the harness deletes every message after the task statement, keeping only
+    trailing user messages the actor has not answered yet (new task input)."""
+
+    def __init__(self, *args: Any, trigger_tokens: int | None = None, **kwargs: Any):
+        super().__init__(*args, closed_note=_DROP_NOTE, **kwargs)
+        self.trigger_tokens = (
+            int(trigger_tokens)
+            if trigger_tokens
+            else round(TRIGGER_FRACTION * self._budget.strict_target)
+        )
+        self._next_fire = self.trigger_tokens
+
+    @staticmethod
+    def name() -> str:
+        return "clm-drop-all"
+
+    def system_prompt(self, system: str) -> str:
+        policy = (
+            "Your conversation is mirrored to `/tmp/.live_ctx/LIVE_CTX_MAIN.txt`, but **in "
+            "this run you cannot edit it**; your edits are not applied. When your context "
+            f"passes {self.trigger_tokens} tokens, the harness deletes everything after the "
+            "task statement. Use the `bash` tool to do the task and follow its turn "
+            "protocol.\n\n"
+        )
+        return _replace_management(system, policy, self.finish_policy.prompt_fragment())
+
+    async def before_iteration(self, environment: Any) -> None:
+        tokens = self._tokens()
+        if tokens < self._next_fire:
+            return
+        live, keep = self._live, self._ctx.protect
+        tail_start = len(live)
+        while tail_start > keep and live[tail_start - 1].get("role") == "user":
+            tail_start -= 1
+        tail = live[tail_start:]
+        dropped = tail_start - keep
+        live[keep:] = [{"role": "user", "content": DROP_MESSAGE}, *tail]
+        after = self._tokens()
+        self.events.append(
+            {
+                "kind": "drop_all",
+                "tokens_before": tokens,
+                "tokens_after": after,
+                "dropped_messages": dropped,
+            }
+        )
+        self._next_fire = max(self.trigger_tokens, after + REFIRE_GROWTH)
+
+
 class ManagedMixin(WhenHowMixin):
     """A separate manager session edits the actor's mirrored context."""
 
@@ -568,6 +630,10 @@ def render_for_tests(messages: list[dict[str, Any]], protect: int = 2) -> str:
 
 class FixedTriggerStream(FixedTriggerMixin, ClmStream):
     """Harness-timed self-management on ContextBench."""
+
+
+class DropAllStream(DropAllMixin, ClmStream):
+    """``drop_all`` on ContextBench."""
 
 
 class ReminderStream(ReminderMixin, ClmStream):

@@ -12,14 +12,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 TOP_K = 10
-SNIPPET_TOKENS = 512
-DOCUMENT_TOKENS = 8192
+# Overridable for the context-window sweep (smaller budgets need smaller tool output).
+SNIPPET_TOKENS = int(os.environ.get("BCP_SNIPPET_TOKENS", "512"))
+DOCUMENT_TOKENS = int(os.environ.get("BCP_DOC_TOKENS", "8192"))
 
 
 class Corpus:
