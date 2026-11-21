@@ -43,7 +43,7 @@ def episode_dirs(root: Path):
         parts = agent.resolve().parts
         if "_moved_for_rerun" in parts or not (agent / "context_snapshots").is_dir():
             continue
-        idx = [i for i, p in enumerate(parts) if p.startswith("Qwen3.5-")]
+        idx = [i for i, p in enumerate(parts) if p.startswith(("Qwen3.5-", "gemma-4-"))]
         if not idx or len(parts) < idx[-1] + 3:
             continue
         i = idx[-1]

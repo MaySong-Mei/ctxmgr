@@ -16,7 +16,7 @@ def rows(root: Path):
     for item in json.loads((root / "judged.json").read_text()):
         path = Path(item["path"])
         parts = path.parts
-        i = max(k for k, p in enumerate(parts) if p.startswith("Qwen3.5-"))
+        i = max(k for k, p in enumerate(parts) if p.startswith(("Qwen3.5-", "gemma-4-")))
         actor, cond = parts[i], parts[i + 1]
         episode = (
             root.joinpath(*parts[i : i + 3]) if not path.is_absolute() else Path(*parts[: i + 3])

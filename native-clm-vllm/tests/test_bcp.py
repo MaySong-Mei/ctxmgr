@@ -155,5 +155,32 @@ class AgentTests(unittest.TestCase):
         self.assertIn('docker_image = "/c/x.sif"', (task / "task.toml").read_text())
 
 
+@unittest.skipUnless(HAVE_CLM, "needs the CLM runtime environment (envs/clm)")
+class GemmaTests(unittest.TestCase):
+    def test_gemma_record_reads_the_snapshot_in_place(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from ctxmgr.bcp import suite
+
+        with tempfile.TemporaryDirectory() as hub:
+            entry = Path(hub) / "models--google--gemma-4-31B-it"
+            snap = entry / "snapshots" / ("a" * 40)
+            snap.mkdir(parents=True)
+            (entry / "refs").mkdir()
+            (entry / "refs" / "main").write_text("a" * 40 + "\n")
+            with patch.dict("os.environ", {"BCP_GEMMA_HUB": hub}):
+                with self.assertRaises(FileNotFoundError):
+                    suite.model_record(Path("/nonexistent"), "G31B")
+                (snap / "config.json").write_text("{}")
+                (snap / "model-00001-of-00002.safetensors").write_text("")
+                record = suite.model_record(Path("/nonexistent"), "G31B")
+        self.assertEqual(record["model_alias"], "gemma-4-31B-it")
+        self.assertEqual(record["revision"], "a" * 40)
+        self.assertEqual(suite.alias("G12B"), "gemma-4-12B-it")
+        self.assertEqual(suite.alias("9B"), "Qwen3.5-9B-BF16")
+        self.assertEqual(suite.tag("mgr_fixed", "G12B", "G31B"), "mgr_fixed@G31B")
+
+
 if __name__ == "__main__":
     unittest.main()

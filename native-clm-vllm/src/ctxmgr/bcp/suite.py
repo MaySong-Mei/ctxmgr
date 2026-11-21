@@ -38,6 +38,43 @@ from .agent import CONDITIONS
 
 MANAGED = {"mgr_fixed", "mgr_request", "mgr_watch", "mgr_request_reminder"}
 
+# Second model family (Gemma 4), read in place from the snapshot directory named in
+# BCP_GEMMA_HUB (an HF hub cache). Sizes use a G prefix so they never collide with Qwen.
+# These manifests are not hash-verified like the Qwen ones: the record names the snapshot
+# revision, and a job checks that the config and weight files exist before serving.
+GEMMA = {"G12B": "google/gemma-4-12B-it", "G31B": "google/gemma-4-31B-it"}
+GEMMA_FLAGS = {"--reasoning-parser": "gemma4", "--tool-call-parser": "gemma4"}
+
+
+def alias(size: str) -> str:
+    return GEMMA[size].split("/")[1] if size in GEMMA else base.alias(size)
+
+
+def gemma_record(size: str) -> dict:
+    repo = GEMMA[size]
+    hub = Path(os.environ["BCP_GEMMA_HUB"])
+    entry = hub / ("models--" + repo.replace("/", "--"))
+    revision = (entry / "refs" / "main").read_text().strip()
+    path = entry / "snapshots" / revision
+    weights = sorted(path.glob("*.safetensors"))
+    if not (path / "config.json").is_file() or not weights:
+        raise FileNotFoundError(f"Incomplete Gemma snapshot: {path}")
+    return {
+        "size": size,
+        "model_alias": alias(size),
+        "repo_id": repo,
+        "revision": revision,
+        "model_path": str(path),
+        "weights": [w.name for w in weights],
+        "verified": "files-present",
+    }
+
+
+def model_record(base_suite: Path, size: str) -> dict:
+    if size in GEMMA:
+        return gemma_record(size)
+    return verify_model(base_suite / "models" / base.alias(size) / "model.json")
+
 
 def question_ids(data: Path) -> list[str]:
     rows = (data / "questions.jsonl").read_text(encoding="utf-8").splitlines()
@@ -63,6 +100,9 @@ class BatchServer(base.Server):
         def argv(*a, **kw):
             out = server_argv(*a, **kw)
             out[out.index("--max-num-seqs") + 1] = str(self.max_seqs)
+            if str(a[0].get("repo_id", "")).startswith("google/gemma-4"):
+                for flag, value in GEMMA_FLAGS.items():
+                    out[out.index(flag) + 1] = value
             return out
 
         base.server_argv = argv
@@ -101,14 +141,14 @@ def job(args: argparse.Namespace) -> int:
     for condition in conditions:
         if condition not in CONDITIONS:
             raise ValueError(f"unknown condition {condition}")
-        if args.manager == "27B" and condition not in MANAGED:
-            raise ValueError("a 27B-manager job runs only manager conditions")
+        if args.manager != "same" and condition not in MANAGED:
+            raise ValueError("a separate-manager job runs only manager conditions")
     start, stop = (int(x) for x in args.questions.split(":"))
     ids = question_ids(data)[start:stop]
     sizes = [args.actor] if args.manager == "same" else [args.manager, args.actor]
-    models = {s: verify_model(base_suite / "models" / base.alias(s) / "model.json") for s in sizes}
+    models = {s: model_record(base_suite, s) for s in sizes}
     stamp = os.environ.get("SLURM_JOB_ID", "local")
-    log_dir = root / "jobs" / f"{base.alias(args.actor)}-{args.manager}-{start}-{stop}-{stamp}"
+    log_dir = root / "jobs" / f"{alias(args.actor)}-{args.manager}-{start}-{stop}-{stamp}"
     log_dir.mkdir(parents=True, exist_ok=False)
     key = secrets.token_urlsafe(32)
     environment = dict(os.environ, VLLM_API_KEY=key, OPENAI_API_KEY=key)
@@ -162,10 +202,7 @@ def job(args: argparse.Namespace) -> int:
         for condition in conditions:
             for qid in ids:
                 out = (
-                    root
-                    / base.alias(args.actor)
-                    / tag(condition, args.actor, args.manager)
-                    / f"q{qid}"
+                    root / alias(args.actor) / tag(condition, args.actor, args.manager) / f"q{qid}"
                 )
                 if not out.exists():
                     work.append((condition, qid, out))
@@ -250,8 +287,8 @@ def main(argv=None) -> int:
         sub.add_argument("--root", type=Path, required=True)
         sub.add_argument("--data", type=Path, required=True)
         if name == "job":
-            sub.add_argument("--actor", choices=("4B", "9B", "27B"), required=True)
-            sub.add_argument("--manager", choices=("same", "27B"), required=True)
+            sub.add_argument("--actor", choices=("4B", "9B", "27B", *GEMMA), required=True)
+            sub.add_argument("--manager", choices=("same", "27B", "G31B"), required=True)
             sub.add_argument("--conditions", required=True)
             sub.add_argument("--questions", default="0:25", help="slice START:STOP of the subset")
             sub.add_argument("--parallel", type=int, default=6)

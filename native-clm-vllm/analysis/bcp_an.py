@@ -1,7 +1,7 @@
 import collections
 import math
 
-rows = [l.rstrip("\n").split("\t") for l in open("bcp.tsv") if l.startswith("Qwen3.5-")]
+rows = [l.rstrip("\n").split("\t") for l in open("bcp.tsv") if l.startswith(("Qwen3.5-", "gemma-4-"))]
 acc = collections.defaultdict(dict)
 wall = collections.defaultdict(dict)
 for actor, cond, q, correct, judged, w in rows:
