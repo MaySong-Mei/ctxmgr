@@ -34,6 +34,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import secrets
 import time
 from typing import Any
 
@@ -100,6 +102,35 @@ def reminder_message(
     if tier <= 0.5:
         return f"CONTEXT BUDGET REMINDER: {state} When the step in progress is done, {act}."
     return f"CONTEXT BUDGET REMINDER: {state} You are close to the limit: {act} now."
+
+
+_BASH_BLOCK = re.compile(r"```(?:bash|sh)\s*\n(.*?)```", re.DOTALL)
+
+
+def bash_block_fallback(response: Any) -> bool:
+    """Gemma adapter: a reply with no tool call but exactly one ```bash block becomes that
+    bash call. CLM's system prompt asks for a THOUGHT section before the command, and
+    Gemma 4 sometimes answers in that text form instead of a native tool call, which the
+    harness would otherwise drop as an empty turn. Returns whether it converted a reply."""
+    try:
+        message = response.choices[0].message
+    except (AttributeError, IndexError):
+        return False
+    if getattr(message, "tool_calls", None):
+        return False
+    blocks = _BASH_BLOCK.findall(message.content or "")
+    if len(blocks) != 1 or not blocks[0].strip():
+        return False
+    from litellm.types.utils import ChatCompletionMessageToolCall, Function
+
+    message.tool_calls = [
+        ChatCompletionMessageToolCall(
+            id=f"call_fallback_{secrets.token_hex(4)}",
+            type="function",
+            function=Function(name="bash", arguments=json.dumps({"command": blocks[0].strip()})),
+        )
+    ]
+    return True
 
 
 class ReminderMixin:
@@ -514,7 +545,10 @@ class ManagedMixin(WhenHowMixin):
             kwargs["extra_body"] = {
                 "chat_template_kwargs": {"enable_thinking": self.enable_thinking}
             }
-        return await asyncio.to_thread(litellm.completion, **kwargs)
+        response = await asyncio.to_thread(litellm.completion, **kwargs)
+        if "gemma" in str(self.manager_model).lower() and bash_block_fallback(response):
+            self.n_bash_block_fallback = getattr(self, "n_bash_block_fallback", 0) + 1
+        return response
 
     async def manage(self, environment: Any, *, watch: bool, reason: str) -> int:
         """Run one manager session on the actor's live messages; return tokens after."""

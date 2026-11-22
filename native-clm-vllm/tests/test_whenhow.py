@@ -342,6 +342,27 @@ class WhenHowTests(unittest.TestCase):
         self.run_async(agent.before_iteration(None))
         self.assertEqual(len(agent.events), 1)
 
+    def test_bash_block_fallback_turns_one_block_into_a_tool_call(self):
+        import json
+
+        from litellm.types.utils import ModelResponse
+
+        def reply(content):
+            return ModelResponse(
+                choices=[{"index": 0, "message": {"role": "assistant", "content": content}}]
+            )
+
+        one = reply("```thought\nsearch first```bash\n/app/bin/bcp_search \"x\"\n```")
+        self.assertTrue(self.w.bash_block_fallback(one))
+        call = one.choices[0].message.tool_calls[0]
+        self.assertEqual(call.function.name, "bash")
+        self.assertEqual(json.loads(call.function.arguments)["command"], '/app/bin/bcp_search "x"')
+        dumped = one.choices[0].message.model_dump()
+        self.assertEqual(dumped["tool_calls"][0]["function"]["name"], "bash")
+        two = reply("```bash\nls\n```\n```bash\npwd\n```")
+        self.assertFalse(self.w.bash_block_fallback(two))
+        self.assertFalse(self.w.bash_block_fallback(reply("no command here")))
+
 
 if __name__ == "__main__":
     unittest.main()

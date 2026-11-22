@@ -31,6 +31,7 @@ from ctxmgr.harness.clm_whenhow import (
     FixedTriggerMixin,
     ManagedMixin,
     ReminderMixin,
+    bash_block_fallback,
 )
 
 APP = "/app"
@@ -141,6 +142,13 @@ class BcpToolsMixin:
             f"> {APP}/bin/bcp_get_document && chmod +x {APP}/bin/*"
         )
         await environment.exec(command=wrappers, timeout_sec=30)
+
+    async def _query_with_retry(self, model: str, messages: list[dict[str, Any]]) -> Any:
+        response = await super()._query_with_retry(model, messages)
+        if "gemma" in str(model).lower() and bash_block_fallback(response):
+            self.n_bash_block_fallback = getattr(self, "n_bash_block_fallback", 0) + 1
+            (self.logs_dir / "bash_block_fallback.txt").write_text(str(self.n_bash_block_fallback))
+        return response
 
     async def run(self, instruction: str, environment: Any, context: Any) -> None:
         try:

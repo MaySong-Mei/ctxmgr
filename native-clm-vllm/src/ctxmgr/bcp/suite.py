@@ -103,6 +103,9 @@ class BatchServer(base.Server):
             if str(a[0].get("repo_id", "")).startswith("google/gemma-4"):
                 for flag, value in GEMMA_FLAGS.items():
                     out[out.index(flag) + 1] = value
+                # The 12B's CUDA-graph path crashed the server in the pilot (illegal
+                # memory access); eager mode for every Gemma server.
+                out.append("--enforce-eager")
             return out
 
         base.server_argv = argv
@@ -176,10 +179,12 @@ def job(args: argparse.Namespace) -> int:
             )
             urls[args.actor] = servers[0].start(timeout)
         else:
+            # A Gemma 31B manager needs more than 0.55 of the H200 for an 81,920 window.
+            share = ("0.62", "0.30") if args.manager in GEMMA else ("0.55", "0.30")
             servers.append(
                 BatchServer(
                     models[args.manager],
-                    "0.55",
+                    share[0],
                     log_dir,
                     environment,
                     "manager",
@@ -190,7 +195,7 @@ def job(args: argparse.Namespace) -> int:
             servers.append(
                 BatchServer(
                     models[args.actor],
-                    "0.30",
+                    share[1],
                     log_dir,
                     environment,
                     "actor",
