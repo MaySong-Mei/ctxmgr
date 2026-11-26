@@ -142,6 +142,70 @@ In request mode, actors asked for the manager 6 times in 103 episodes (seeds 42�
    episode. The 9B with a same-size manager (46% at 14 PF) is about as efficient as the
    27B alone (50% at 14.5 PF).
 
+## Follow-up experiments
+
+Run after TA feedback (November 18–25). Score tables: `analysis/tables/` (query id,
+judged correct, limit flag; ContextBench rewards); summaries from
+`analysis/final_bcp.py`, `analysis/cb_compare.py` and `analysis/compaction_timing.py`.
+
+**When do agents compact?** `compaction_timing.py` records the context fill (tokens /
+enforced budget) at every self edit, trigger, request, manager call and nudge, over
+2,676 existing episodes. Without nudges, self-managers compact only at the limit
+(BrowseComp-Plus 9B: no compaction in 100 episodes; 27B: 13 episodes, at ~100%). With
+the paper's nudges the first edit comes at a median 87% (27B) and 89% (9B) fill. A
+harness trigger fires at 60%; a watching 27B manager compacts at a median 37%
+(ContextBench) to 55% (BrowseComp-Plus). The editing turn (reasoning, command, tool
+result) adds a median 140–560 tokens against about 4K–21K freed: mostly 3–9%.
+
+**Budget reminders.** `clm_self_reminder` (ContextBench) and `mgr_request_reminder`
+(BrowseComp-Plus) use the paper's nudge tiers (25/50/75% and from 90%) with
+task-neutral wording that states the share of context used and left.
+
+| actor | condition | ContextBench Needle / KV | vs no-recipe self |
+|---|---|---|---|
+| 2B | `clm_self_reminder` | 0.21 / 0 | n.s. |
+| 4B | `clm_self_reminder` | 0.43 / 0.03 | Needle +0.21, 12/3, p=0.035 |
+| 9B | `clm_self_reminder` | 0.68 / 0.16 | KV +0.16, 7/0, p=0.016 |
+| 27B | `clm_self_reminder` | 0.75 / 0.09 | n.s. |
+
+On BrowseComp-Plus, reminders make request-mode actors ask (in ~90% of episodes), but
+late (median 93% fill): 9B + 9B manager 13% → 30% (+19/−2, p<0.001), 9B + 27B manager
+14% → 30% (+23/−7, p=0.005), 27B + 27B manager 32% → 44% (+21/−9, p=0.043), all still
+below the harness-triggered manager (46%, 61%, 66%; p≤0.002).
+
+**Drop everything** (`drop_all`). The actor cannot edit; at 60% of the budget the harness
+deletes every message after the task statement. BrowseComp-Plus: 9B 9%, 27B 15%, no
+limit hits; worse than `clm_self` (9B −15/+3, p=0.008; 27B −36/+1, p<0.001). ContextBench
+(124 of 128 episodes; 2B seed 45 cancelled): Needle collapses (27B 0.12 vs 0.73 for
+no-recipe self), but KV rises over no-recipe self (4B 0.16, 9B 0.29, 27B 0.52 vs 0;
+p<0.001). One reading, not yet checked: models already copy values to files when
+unaided but never clear them from context, and the wipe completes the offload.
+
+**Context-window sweep** (BrowseComp-Plus, `BCP_BUDGET`; at 16K, snippets 256 tokens and
+the document reader 4,096). Accuracy (limit hits):
+
+| actor | condition | 16K | 28K (main) | 64K |
+|---|---|---|---|---|
+| 9B | `clm_self` | 13% (88) | 21% (78) | 40% (13) |
+| 9B | `mgr_fixed@27B` | 53% (3) | 61% (0) | 52% (0) |
+| 27B | `clm_self` | 28% (80) | 50% (58) | 65% (2) |
+| 27B | `mgr_fixed@27B` | 63% (0) | 66% (0) | 72% (0) |
+
+Manager minus self: +40 / +35 points at 16K (40/0 and 35/0, p<0.001), +40 / +16 at 28K,
++12 / +7 at 64K (p=0.05, 0.065). The advantage shrinks as self-managed runs stop hitting
+the limit. 128K was not run: servers use `--max-model-len 81920`.
+
+**Gemma 4 pilot** (`G12B`, `G31B` read from the hub cache in `BCP_GEMMA_HUB`; vLLM's
+`gemma4` parsers, eager mode). 5 questions per condition: 31B self 3/5, 12B self 1/5,
+12B + 31B manager 2/5. The 31B drives the harness; the 12B issued no command in 60–85%
+of its turns in 4 of 5 episodes. Gemma 4 sometimes writes its command as a markdown bash
+block instead of a tool call; a Gemma-only fallback turns a reply with no tool call and
+exactly one bash block into that call (counted per episode in
+`bash_block_fallback.txt`). No full Gemma grid was run.
+
+**Storage.** The course project fileset reached its file quota mid-run; the 16K, 64K and
+Gemma roots live on scratch (`/nfs/roberts/scratch/cpsc4880/cpsc4880_se535/runs/`).
+
 ## Limits
 
 One model family (Qwen3.5). BM25 instead of the stronger embedding retriever: the 27B's
