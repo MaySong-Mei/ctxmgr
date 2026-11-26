@@ -1,0 +1,15 @@
+gemma-4-12B-it	clm_self	771	true	true	0
+gemma-4-12B-it	clm_self	774	false	false	0
+gemma-4-12B-it	clm_self	791	false	false	0
+gemma-4-12B-it	clm_self	800	false	false	1
+gemma-4-12B-it	clm_self	801	false	false	1
+gemma-4-12B-it	mgr_fixed@G31B	771	true	true	0
+gemma-4-12B-it	mgr_fixed@G31B	774	false	false	0
+gemma-4-12B-it	mgr_fixed@G31B	791	false	false	0
+gemma-4-12B-it	mgr_fixed@G31B	800	false	false	0
+gemma-4-12B-it	mgr_fixed@G31B	801	true	true	0
+gemma-4-31B-it	clm_self	771	true	true	0
+gemma-4-31B-it	clm_self	774	false	false	1
+gemma-4-31B-it	clm_self	791	false	false	1
+gemma-4-31B-it	clm_self	800	true	true	1
+gemma-4-31B-it	clm_self	801	true	true	0
