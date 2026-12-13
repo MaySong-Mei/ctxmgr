@@ -90,6 +90,14 @@ def fmt_pct(val: float) -> str:
     return f"{round(val * 100)}\\%"
 
 
+def fmt_signed(val: float) -> str:
+    if abs(val) < 0.005:
+        return "+0.00"
+    if val < 0:
+        return f"$-${abs(val):.2f}"
+    return f"+{val:.2f}"
+
+
 def load_cb(path: Path) -> dict[tuple[str, str, str, int], float]:
     R: dict[tuple[str, str, str, int], float] = {}
     for line in path.read_text().splitlines():
@@ -379,7 +387,9 @@ def build_tables() -> str:
             neg = sum(x < -1e-9 for x in d)
             p = sign_p(d)
             mean_d = sum(d) / len(d)
-            fam_strs.append(f"{mean_d:+.2f} [{lo:+.2f}, {hi:+.2f}], {pos}/{neg}, {fmt_p(p)}")
+            fam_strs.append(
+                f"{fmt_signed(mean_d)} [{fmt_signed(lo)}, {fmt_signed(hi)}], {pos}/{neg}, {fmt_p(p)}"
+            )
         lines.append(f"{actor} & {cname} & {fam_strs[0]} & {fam_strs[1]} \\\\")
 
     lines.extend([
@@ -572,7 +582,7 @@ def build_figure() -> None:
         "axes.spines.right": False,
     })
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.8, 2.38), gridspec_kw={"width_ratios": [1.0, 1.08]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.1, 2.38), gridspec_kw={"width_ratios": [1.02, 1.08]})
 
     # Panel (a): Context-window sweep on BrowseComp-Plus
     budgets = ["16K", "28K\n(default)", "64K"]
@@ -605,25 +615,25 @@ def build_figure() -> None:
     ax1.plot(x, m27_acc, "-s", color=c_27b, lw=1.8, ms=5, label=r"27B + 27B mgr")
     ax1.plot(x, s27_acc, "--s", color=c_27b, lw=1.5, ms=4.5, alpha=0.85, label=r"27B self")
 
-    # Clean non-overlapping annotations (accuracy% [limit hits])
-    offsets_m27 = [(0, 6), (0, 6), (0, 6)]
-    offsets_m9 = [(0, -13), (0, -13), (0, -13)]
-    offsets_s27 = [(0, 6), (0, -13), (-2, -12)]
-    offsets_s9 = [(0, -12), (0, -12), (0, -13)]
+    # Clean non-overlapping annotations: (xytext, ha) per budget index (16K, 28K, 64K)
+    ann_m27 = [((0, 6), "center"), ((0, 6), "center"), ((0, 6), "center")]
+    ann_m9 = [((0, -13), "center"), ((-7, -9), "right"), ((7, -2), "left")]
+    ann_s27 = [((0, 6), "center"), ((0, -13), "center"), ((7, -2), "left")]
+    ann_s9 = [((0, -12), "center"), ((0, -12), "center"), ((0, -13), "center")]
 
     for i in range(3):
-        ax1.annotate(f"{m27_acc[i]:.0f}%", (x[i], m27_acc[i]), xytext=offsets_m27[i], textcoords="offset points",
-                     ha="center", fontsize=7.2, color=c_27b, fontweight="bold")
-        ax1.annotate(f"{m9_acc[i]:.0f}%", (x[i], m9_acc[i]), xytext=offsets_m9[i], textcoords="offset points",
-                     ha="center", fontsize=7.2, color=c_9b, fontweight="bold")
-        ax1.annotate(f"{s27_acc[i]:.0f}% ({s27_hit[i]})", (x[i], s27_acc[i]), xytext=offsets_s27[i],
-                     textcoords="offset points", ha="center", fontsize=6.8, color=c_27b)
-        ax1.annotate(f"{s9_acc[i]:.0f}% ({s9_hit[i]})", (x[i], s9_acc[i]), xytext=offsets_s9[i],
-                     textcoords="offset points", ha="center", fontsize=6.8, color=c_9b)
+        ax1.annotate(f"{m27_acc[i]:.0f}%", (x[i], m27_acc[i]), xytext=ann_m27[i][0], textcoords="offset points",
+                     ha=ann_m27[i][1], fontsize=7.2, color=c_27b, fontweight="bold")
+        ax1.annotate(f"{m9_acc[i]:.0f}%", (x[i], m9_acc[i]), xytext=ann_m9[i][0], textcoords="offset points",
+                     ha=ann_m9[i][1], fontsize=7.2, color=c_9b, fontweight="bold")
+        ax1.annotate(f"{s27_acc[i]:.0f}% ({s27_hit[i]})", (x[i], s27_acc[i]), xytext=ann_s27[i][0],
+                     textcoords="offset points", ha=ann_s27[i][1], fontsize=6.8, color=c_27b)
+        ax1.annotate(f"{s9_acc[i]:.0f}% ({s9_hit[i]})", (x[i], s9_acc[i]), xytext=ann_s9[i][0],
+                     textcoords="offset points", ha=ann_s9[i][1], fontsize=6.8, color=c_9b)
 
     ax1.set_xticks(x)
     ax1.set_xticklabels(budgets)
-    ax1.set_xlim(-0.38, 2.38)
+    ax1.set_xlim(-0.38, 2.68)
     ax1.set_ylim(0, 96)
     ax1.set_ylabel("BrowseComp-Plus Accuracy (%)")
     ax1.set_title("(a) Context-Window Sweep (limit hits)", pad=6)
@@ -633,22 +643,23 @@ def build_figure() -> None:
     # Panel (b): ContextBench Needle — When vs. How (2B–27B)
     actors = ["2B", "4B", "9B", "27B"]
     xb = np.arange(len(actors))
-    w = 0.24
+    w = 0.23
+    gap = 0.255
 
     v_noskill = [cb_mean(cb_R, a, "clm_self_noskill", "Needle") for a in actors]
     v_fixed = [cb_mean(cb_R, a, "clm_fixed", "Needle") for a in actors]
     v_mgr27 = [cb_mean(cb_R, a, "mgr_watch@27B", "Needle") for a in actors]
 
-    b1 = ax2.bar(xb - w, v_noskill, width=w, color="#999999", label="Self (no recipe)")
+    b1 = ax2.bar(xb - gap, v_noskill, width=w, color="#999999", label="Self (no recipe)")
     b2 = ax2.bar(xb, v_fixed, width=w, color="#E69F00", label="Harness-timed self")
-    b3 = ax2.bar(xb + w, v_mgr27, width=w, color="#009E73", label="27B mgr (watching)")
+    b3 = ax2.bar(xb + gap, v_mgr27, width=w, color="#009E73", label="27B mgr (watching)")
 
     for idx_b, bars in enumerate((b1, b2, b3)):
         for bar in bars:
             h = bar.get_height()
-            dx = -1.2 if idx_b == 0 else (1.2 if idx_b == 2 else 0.0)
+            dx = -1.8 if idx_b == 0 else (1.8 if idx_b == 2 else 0.0)
             ax2.annotate(f"{h:.2f}", (bar.get_x() + bar.get_width() / 2, h),
-                         xytext=(dx, 2.5), textcoords="offset points", ha="center", va="bottom", fontsize=6.0)
+                         xytext=(dx, 2.5), textcoords="offset points", ha="center", va="bottom", fontsize=5.8)
 
     ax2.set_xticks(xb)
     ax2.set_xticklabels(actors)
