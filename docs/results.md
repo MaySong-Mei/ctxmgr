@@ -1,240 +1,234 @@
-# Results so far
+# When versus how: who should manage the context?
 
-Who should manage the context? Qwen3.5 actors (0.8B–27B, bf16, vLLM 0.30 on one H200) on ContextBench
-Needle Retention and KV Store under a 32,768-token o200k budget. Managers edit numbered context blocks
-(delete / replace / note, edit protocol v8) once the context passes 18,432 o200k tokens. Conditions:
-`none`, `self` (the actor edits its own context), `peer_same` (a separate session of the same model)
-and `peer_<size>` (a fixed manager of another size; mainly `peer_27b`). Managers are untrained
-(zero-shot). Each cell has 8 seeds (42–49) unless noted; differences are paired on the same instance.
-Greedy decoding with thinking off unless noted.
+Results of the when-versus-how study, run on the native CLM harness in this package
+(`facebookresearch/context-language-models@4831982`, official `ClmStream`/`ClmAgent`,
+thinking on, temperature 0.7, top_p 0.95). Qwen3.5 actors and managers in BF16 on
+vLLM 0.30, one H200 per job. All numbers are aggregates; BrowseComp-Plus questions and
+answers stay in owner-only cluster storage and are never written to this repository.
 
-Sources: `docs/tables/episodes_vllm.csv` (2,872 episodes), `docs/tables/h200_bf16_pooled.md` (greedy
-grid), `docs/tables/decoding_ablation.md` (greedy vs sampled), `docs/tables/cost_needle.md` (compute
-per episode), `docs/figures/`. Run log: `CLAUDE.md`.
-Two adversarial reviews (novelty and robustness, 2026-10-28) shaped the wording below; their main
-points are in "Limits" at the end.
+## Questions
 
-## What the tasks allow
+1. **Scaling.** Does native CLM self-management improve from 2B to 27B?
+2. **When vs how.** When a small model fails, is it at deciding *when* to edit its
+   context or at *how* it edits?
+3. **Separation.** Does giving the timing or the editing to a separate manager help?
+4. **Role vs capability.** Is any gain from separating the roles (same-size manager) or
+   from a more capable manager (fixed 27B)?
 
-0. **Needle Retention is solvable by a rule; the question is whether a zero-shot LLM manager finds and
-   executes it.** Needle chunks label their own content (`NEEDLES (keep these lines verbatim...)`,
-   `FILLER-BLOCK ... delete this entire block`), and the grader counts needle lines anywhere in the
-   final context. A task-aware rule (`rule_needle`: copy every `[n...#hash]` line into the notes block,
-   delete the older blocks; no LLM) with an actor that only advances scores **1.000 at every level**
-   (K4-C4 to K2-C192, 8 seeds each; peak context ≈ 22K o200k), while `none` falls from 1.00 to 0.04
-   (`scripts/simulate_rule_needle.py` on `may/track2-baseline`); run live with the 2B actor it also
-   scores 1.000 on all 8 seeds at K4-C24 and K8-C48 (job 31255831). So on Needle a manager that helps is
-   doing the retention itself; the actor contributes little (0.8B and 2B score alike under the 27B
-   manager). Results 1, 2 and 7 measure how close zero-shot managers get to this rule.
+## Conditions
+
+CLM bundles two decisions, when to edit and how. Each condition fixes who makes each one.
+
+| condition | who decides when | who edits | implementation |
+|---|---|---|---|
+| `none` | — | — | team chat baseline (seeds 42–45); `none_same_harness`, the CLM loop with edits disabled (seeds 46–49) |
+| `clm_self` | actor, with the task recipe (ContextBench) or budget nudges (BrowseComp-Plus) | actor | official `ClmStream` / `ClmAgent`, paper settings |
+| `clm_self_noskill` / `clm_self_nonudge` | actor, from the official system prompt only | actor | `ClmStream(skill="none")`; on BrowseComp-Plus, nudges off |
+| `clm_fixed` | harness: at 60% of the enforced budget, a two-turn edit window | actor | `clm_whenhow.FixedTriggerMixin` |
+| `mgr_request` | actor runs `echo REQUEST_COMPACTION` | manager | `clm_whenhow.ManagedMixin` |
+| `mgr_choice` | actor chooses `ASK` or `CONTINUE` out-of-band every +4,096 tokens | manager | `help_policy.HelpPolicy` + `clm_whenhow.ManagedMixin` |
+| `mgr_fixed` | harness, at 60% of the enforced budget | manager | `clm_whenhow.ManagedMixin` |
+| `mgr_watch` | manager, after every 4,096 tokens of growth (may decline) | manager | `clm_whenhow.ManagedMixin` |
+
+A manager is a separate session with the same bash tool on the same mirrored context
+file, the official editing guidance, and the same "edit changed nothing" feedback the
+actor gets. The actor's own edits are not applied in manager conditions. The manager
+is a same-size session (`@<actor size>`, the actor's own server) or a fixed 27B
+(`@27B`, a second server on the same GPU). Each condition's timing rule is stated in
+the actor's system prompt.
+
+**Why a no-recipe condition.** The paper's ContextBench skills prescribe both timing
+("delete each chunk's filler block on the SAME turn it arrives") and the edit itself
+(an exact `python3` heredoc). `clm_self` on ContextBench therefore measures recipe
+execution; `clm_self_noskill` leaves both decisions to the model.
+
+## Benchmarks
+
+- **ContextBench** (official generator and grader, pinned): Needle Retention K4-C24 and
+  K8-C48, KV Store R1000 and R2000, 32,768-token budget, 2,048 reserved. Seeds 42–49 on
+  the same instances for every condition, so comparisons are paired: 16 pairs per
+  comparison (2 levels × 8 seeds). Seeds share each level's layout, so they are weak
+  replicates.
+- **BrowseComp-Plus**: 100 questions, the first 100 query ids in SHA-256 order (chosen
+  before any run, independent of performance), over the fixed 100,195-document corpus.
+  Search is a loopback BM25 server (`bm25s`; the official Lucene index needs Java):
+  top-10 snippets of 512 o200k tokens, documents capped at 8,192 tokens, exposed as the
+  shell commands `bcp_search` and `bcp_get_document`. Agent settings from the released
+  `clm/clm_harness/configs/bcp.yaml` (28,672-token budget, 2,048 reserve, 6 rollback
+  retries, shrink edit gate, nudges at 25/50/75% plus a persistent 90% nudge), except
+  100 task steps, the paper's cap. Judged by Qwen3.5-27B with the official
+  BrowseComp-Plus grading template; an episode with no answer file is incorrect.
+
+## Results
+
+### BrowseComp-Plus (100 questions)
+
+Limit hits = episodes that received the final-turn notice (ran out of context). p =
+exact McNemar against `clm_self` on the same questions. PF = nominal compute,
+2 × parameters × (uncached prompt + completion tokens), summed over roles.
+
+| actor | condition | accuracy [95% CI] | limit hits | vs `clm_self` (+/−, p) | PF / episode | PF / correct |
+|---|---|---|---|---|---|---|
+| 9B | `clm_self` | 21% [14–30] | 78 | — | 4.5 | 21.6 |
+| 9B | `clm_self_nonudge` | 10% [6–17] | 91 | +1/−12, 0.003 | 3.3 | 32.8 |
+| 9B | `clm_fixed` | 24% [17–33] | 69 | +11/−8, 0.65 | 4.5 | 18.7 |
+| 9B | `mgr_fixed@9B` | 46% [37–56] | 52 | +27/−2, <0.001 | 14.1 | 30.7 |
+| 9B | `mgr_watch@9B` | 42% [33–52] | 64 | +24/−3, <0.001 | 13.4 | 31.9 |
+| 9B | `mgr_request@9B` | 13% [8–21] | 91 | +3/−11, 0.057 | 3.4 | 25.8 |
+| 9B | `mgr_fixed@27B` | 61% [51–70] | 0 | +41/−1, <0.001 | 38.2 | 62.7 |
+| 9B | `mgr_watch@27B` | 62% [52–71] | 1 | +42/−1, <0.001 | 48.3 | 77.9 |
+| 9B | `mgr_request@27B` | 14% [9–22] | 91 | +5/−12, 0.14 | 3.5 | 24.7 |
+| 27B | `clm_self` | 50% [40–60] | 58 | — | 14.5 | 28.9 |
+| 27B | `clm_self_nonudge` | 33% [25–43] | 82 | +5/−22, 0.002 | 9.6 | 29.2 |
+| 27B | `clm_fixed` | 36% [27–46] | 76 | +7/−21, 0.013 | 12.2 | 34.0 |
+| 27B | `mgr_fixed@27B` | 66% [56–75] | 0 | +21/−5, 0.002 | 37.1 | 56.2 |
+| 27B | `mgr_watch@27B` | 65% [55–74] | 0 | +23/−8, 0.011 | 39.1 | 60.1 |
+| 27B | `mgr_request@27B` | 32% [24–42] | 83 | +5/−23, 0.001 | 9.3 | 29.2 |
+
+Further paired tests: with a 9B actor, a 27B manager beats a 9B manager (watching
++25/−5, p<0.001; fixed +23/−8, p=0.011). Harness timing beats no-nudge self for the 9B
+(+16/−2, p=0.001), not for the 27B (+11/−8, n.s.).
+
+### ContextBench (seeds 42–49)
+
+Mean official reward, Needle (K4-C24 and K8-C48) / KV (R1000 and R2000), 16 episodes
+per cell.
+
+| actor | `none` | `clm_self` | `clm_self_noskill` | `clm_fixed` | same-size `mgr_watch` | `mgr_watch@27B` |
+|---|---|---|---|---|---|---|
+| 2B | 0.13 / 0 | 0.51 / 0 | 0.12 / 0 | 0.15 / 0 | 0.08 / 0 | 0.73 / 0.21 |
+| 4B | 0.22 / 0.01 | 0.62 / 0.99 | 0.22 / 0 | 0.46 / 0.01 | 0.30 / 0.02 | 0.53 / 0.42 |
+| 9B | 0.22 / 0 | 0.99 / 0.92 | 0.45 / 0 | 0.46 / 0.12 | 0.63 / 0.21 | 0.62 / 0.31 |
+| 27B | 0.22 / 0 | 1.00 / 1.00 | 0.73 / 0 | 0.70 / 0 | 0.34 / 0.55 | — |
+
+Paired differences against `clm_self_noskill` (mean [bootstrap 95% CI], pairs
+better/worse, exact sign test):
+
+| actor | comparison | Needle | KV |
+|---|---|---|---|
+| 2B | `mgr_watch@27B` | +0.61 [+0.49, +0.73], 16/0, p<0.001 | +0.21 [+0.10, +0.32], 12/0, p<0.001 |
+| 2B | `mgr_watch@2B` | −0.03, 4/7, n.s. | 0 |
+| 4B | `clm_fixed` | +0.24 [+0.11, +0.38], 10/1, p=0.012 | +0.01, n.s. |
+| 4B | `mgr_watch@27B` | +0.31 [+0.18, +0.44], 14/2, p=0.004 | +0.42 [+0.28, +0.57], 16/0, p<0.001 |
+| 9B | `mgr_watch@27B` | +0.16, 9/6, n.s. | +0.31 [+0.19, +0.44], 14/0, p<0.001 |
+| 27B | `mgr_fixed@27B` | −0.39 [−0.59, −0.17], 2/11, p=0.022 | +0.59 [+0.46, +0.72], 16/0, p<0.001 |
+| 27B | `mgr_request@27B` | −0.50 [−0.67, −0.32], 2/14, p=0.004 | 0 |
+
+In request mode, actors asked for the manager 6 times in 103 episodes (seeds 42–45).
 
 ## Findings
 
-1. **Without thinking, only the 27B manager executes the retention rule, and only at low pressure.**
-   `peer_27b` − `none` at Needle K4-C24:
+1. **Scaling holds with the recipe, and the recipe carries KV.** With the paper's skill,
+   KV recall is 0 at 2B, 0.99 at 4B and ≈1.0 at 9B and 27B. Without it, KV is 0 at every
+   size, 27B included: no model offloads to files unaided. A separate 27B manager does
+   invent offloading (it writes the SET batches to a file and edits the actor's context
+   down).
+2. **Small models fail at different halves of the job.** The 4B rarely edits on its own
+   (3 edits in 16 episodes, seeds 42–45), and harness timing lifts its Needle score
+   0.22 → 0.46 (p=0.012). The 2B edits often but loses what it needs; timing does not help
+   it, and only a 27B manager does (0.12 → 0.73, 16/16 pairs).
+3. **Agents almost never ask for help.** Request-mode management performs like no
+   management on both benchmarks.
+4. **A separate manager removes context exhaustion on the realistic task.** On
+   BrowseComp-Plus, 58–78% of `clm_self` episodes end out of context; with a 27B
+   manager, 0–1%. A 9B actor with a 27B manager (61–62%) beats the 27B managing itself
+   (50%).
+5. **Separation and capability both matter.** A same-size manager helps on
+   BrowseComp-Plus (9B: 21% → 42–46%; 27B: 50% → 65–66%), and a 27B manager helps more.
+   On ContextBench only the 27B manager helps the 2B and 4B, and a separate 27B manager
+   hurts the 27B on Needle while helping it on KV.
+6. **Timing cues matter.** Removing the paper's budget nudges costs 11 points at 9B and
+   17 at 27B on BrowseComp-Plus.
+7. **It costs compute.** Managed runs use about 2.5–3.5× the nominal compute per
+   episode. The 9B with a same-size manager (46% at 14 PF) is about as efficient as the
+   27B alone (50% at 14.5 PF).
 
-   | actor | greedy | sampled |
-   |---|---|---|
-   | 0.8B | +0.64 (8/0) | +0.23 (5/1, p=0.22) |
-   | 2B | +0.67 (8/0) | +0.43 (8/0) |
-   | 4B | +0.46 (8/0) | +0.44 (8/0) |
-   | 9B | +0.48 (8/0) | +0.33 (8/0) |
+## Follow-up experiments
 
-   That is 0.80–1.00 against the rule's 1.00. At K8-C48 the gain is +0.11 to +0.17 (8/0 for every
-   size), i.e. 0.27–0.31 against the rule's 1.00, so even the 27B manager falls far short of the rule
-   once more needles accumulate (with manager thinking it reaches 0.63–0.82; finding 7). Under sampling the 0.8B actor degenerates (130/600 actor calls hit
-   the 2,048-token output cap, none under greedy).
+Run after TA feedback (November 18–25). Score tables: `analysis/tables/` (query id,
+judged correct, limit flag; ContextBench rewards); summaries from
+`analysis/final_bcp.py`, `analysis/cb_compare.py` and `analysis/compaction_timing.py`.
 
-2. **Same-size management does not help small actors.** `self` and `peer_same` equal `none` for
-   0.8B–4B and lower it for 9B (Needle K4-C24: `self` −0.16 greedy / −0.17 sampled, 0/8 seeds). The
-   small models' edits often fail to apply (0.8B applies about 0 edits per episode, 2B/4B 1–2), but the
-   4B self-manager does write notes in 47 of 72 edit-v8 Needle events, so the copy mechanism is within reach.
+**When do agents compact?** `compaction_timing.py` records the context fill (tokens /
+enforced budget) at every self edit, trigger, request, manager call and nudge, over
+2,676 existing episodes. Without nudges, self-managers compact only at the limit
+(BrowseComp-Plus 9B: no compaction in 100 episodes; 27B: 13 episodes, at ~100%). With
+the paper's nudges the first edit comes at a median 87% (27B) and 89% (9B) fill. A
+harness trigger fires at 60%; a watching 27B manager compacts at a median 37%
+(ContextBench) to 55% (BrowseComp-Plus). The editing turn (reasoning, command, tool
+result) adds a median 140–560 tokens against about 4K–21K freed: mostly 3–9%.
 
-3. **On KV, forced deletion destroys exact recall (lenient metric); the official metric tells a
-   different story.** At R520 the lenient recall (`scripts/lenient_kv.py`, ignores the `#hash` suffix
-   and punctuation) drops from 0.98–1.00 (`none`) to 0.03–0.28 for every manager, size and decoding
-   (4B and 9B, 0/8 seeds each). Under the official metric (value including its `#hash`), `none` itself
-   scores low (9B 0.00, 4B 0.12) and managed arms score 0.03–0.17 (9B) and 0.06–0.16 (4B), so the
-   harm exists only under the lenient metric, which we use because the hash is an arbitrary suffix the
-   actors routinely drop. The harm is also forced by the trigger: R520 fits the budget, and with the
-   trigger at 27K instead of 18,432 the 4B `peer_same` arm recovers to 1.00 lenient (4 seeds). The 27B
-   manager and the 9B self-manager made identical edits in all 24 KV episodes checked, and the 27B
-   manager wrote 1 note in 249 KV events.
+**Budget reminders.** `clm_self_reminder` (ContextBench) and `mgr_request_reminder`
+(BrowseComp-Plus) use the paper's nudge tiers (25/50/75% and from 90%) with
+task-neutral wording that states the share of context used and left.
 
-4. **27B actor: separate-session management beats self-management under greedy, not robustly.**
-   `peer_same` − `self`:
+| actor | condition | ContextBench Needle / KV | vs no-recipe self |
+|---|---|---|---|
+| 2B | `clm_self_reminder` | 0.21 / 0 | n.s. |
+| 4B | `clm_self_reminder` | 0.43 / 0.03 | Needle +0.21, 12/3, p=0.035 |
+| 9B | `clm_self_reminder` | 0.68 / 0.16 | KV +0.16, 7/0, p=0.016 |
+| 27B | `clm_self_reminder` | 0.75 / 0.09 | n.s. |
 
-   | level | greedy | sampled |
-   |---|---|---|
-   | Needle K4-C24 | +0.48 (8/0) | +0.06 (4/4) |
-   | Needle K8-C48 | +0.20 (8/0) | +0.12 (6/1) |
-   | Needle K8-C60 (n=4, greedy only) | +0.18 (4/0) | |
-   | Needle K4-C96 (n=4, greedy only) | +0.16 (4/0) | |
+On BrowseComp-Plus, reminders make request-mode actors ask (in ~90% of episodes), but
+late (median 93% fill): 9B + 9B manager 13% → 30% (+19/−2, p<0.001), 9B + 27B manager
+14% → 30% (+23/−7, p=0.005), 27B + 27B manager 32% → 44% (+21/−9, p=0.043), all still
+below the harness-triggered manager (46%, 61%, 66%; p≤0.002).
 
-   Not a pure role effect: `self` sees its own system prompt and 80-character block previews, while
-   `peer_same` sees a manager system prompt and every block in full. Under the model card's sampling
-   (greedy is not a recommended setting for Qwen3.5) the gap mostly disappears.
+**Drop everything** (`drop_all`). The actor cannot edit; at 60% of the budget the harness
+deletes every message after the task statement. BrowseComp-Plus: 9B 9%, 27B 15%, no
+limit hits; worse than `clm_self` (9B −15/+3, p=0.008; 27B −36/+1, p<0.001). ContextBench
+(124 of 128 episodes; 2B seed 45 cancelled): Needle collapses (27B 0.12 vs 0.73 for
+no-recipe self), but KV rises over no-recipe self (4B 0.16, 9B 0.29, 27B 0.52 vs 0;
+p<0.001). One reading, not yet checked: models already copy values to files when
+unaided but never clear them from context, and the wipe completes the offload.
 
-5. **With archive-with-recall, deletion stops hurting KV, and a rule manager suffices.** Removed blocks
-   are archived; the actor writes `RECALL <key>` and the harness appends the archived lines with that
-   key. Greedy, 8 seeds, lenient KV:
+**Context-window sweep** (BrowseComp-Plus, `BCP_BUDGET`; at 16K, snippets 256 tokens and
+the document reader 4,096). Accuracy (limit hits):
 
-   | actor | level | none | delete arms | archive arms (self / peer_same / peer_27b / rule) |
-   |---|---|---|---|---|
-   | 9B | R520 | 0.98 | 0.03–0.28 | 0.91 / 0.94 / 0.91 / 0.99 |
-   | 9B | R1000 | 0.00 | 0.08–0.23 | 1.00 / 1.00 / 0.97 / 0.99 |
-   | 4B | R520 | 1.00 | 0.09–0.28 | 0.48 / 0.54 / 0.51 / 0.45 |
-   | 4B | R1000 | 0.00 | 0.05–0.23 | 0.11 / 0.17 / 0.09 / 0.06 |
+| actor | condition | 16K | 28K (main) | 64K |
+|---|---|---|---|---|
+| 9B | `clm_self` | 13% (88) | 21% (78) | 40% (13) |
+| 9B | `mgr_fixed@27B` | 53% (3) | 61% (0) | 52% (0) |
+| 27B | `clm_self` | 28% (80) | 50% (58) | 65% (2) |
+| 27B | `mgr_fixed@27B` | 63% (0) | 66% (0) | 72% (0) |
 
-   This agrees with prior archive-and-recall systems (MemGPT; VISTA; ARC, arXiv 2607.25066, where a
-   rule-based compactor with ID-addressable recall beats LLM summarization). Two qualifications: the
-   harness performs the exact-key lookup, so "a rule matches 27B" largely follows from retrieval
-   carrying the task; and the bottleneck becomes the actor's initiative to recall (9B recalls ~23 of 24
-   GETs, 4B rarely or never). The 2B actor's ANSWER format breaks when the archive paragraph is added
-   (`none_r` 0.00 vs `none` 0.46), so small actors are sensitive to instruction length; 2B is excluded.
+Manager minus self: +40 / +35 points at 16K (40/0 and 35/0, p<0.001), +40 / +16 at 28K,
++12 / +7 at 64K (p=0.05, 0.065). The advantage shrinks as self-managed runs stop hitting
+the limit. 128K was not run: servers use `--max-model-len 81920`.
 
-6. **Pre-registered validation: no prediction falsified; most informative ones inconclusive.** Ten
-   predictions were committed (`docs/preregistration.md`, tag `prereg-v1`) before new seeds (50–65)
-   and two held-out levels: 7 confirmed, 3 inconclusive, 0 falsified
-   (`docs/preregistration-results.md`). Five were structural guards that could hardly fail (P2: `self`
-   equals `none`; P3/P6: `none` is 0 at KV R1000 by construction; P7: archived needles cannot count
-   under final-context grading; P8: the same 27B manager on both sides). Of the five informative tests,
-   2 were confirmed (P1: 27B manager gain on new seeds; P10: gain at the held-out K2-C192 level) and 3
-   were inconclusive (P4, P5, P9; see the results file). New seeds reuse each level's layout, so only
-   P9–P10 test a new layout.
+**Gemma 4 pilot** (`G12B`, `G31B` read from the hub cache in `BCP_GEMMA_HUB`; vLLM's
+`gemma4` parsers, eager mode). 5 questions per condition: 31B self 3/5, 12B self 1/5,
+12B + 31B manager 2/5. The 31B drives the harness; the 12B issued no command in 60–85%
+of its turns in 4 of 5 episodes. Gemma 4 sometimes writes its command as a markdown bash
+block instead of a tool call; a Gemma-only fallback turns a reply with no tool call and
+exactly one bash block into that call (counted per episode in
+`bash_block_fallback.txt`). No full Gemma grid was run.
 
-7. **Manager-size ladder: without thinking only the 27B manager helps, under seven prompt wordings;
-   with thinking both 9B and 27B help, and 27B stays ahead.** Needle, greedy, 8 seeds, `none` rerun
-   in the same job:
+**Prompted help-seeking (`mgr_choice`)** (Qwen3.5-2B and 4B with same-size managers,
+`ASK` listed first every +4,096 tokens, up to 16 checks and 4 sessions per episode).
+Under `mgr_request`, 2B and 4B actors made 0/32 ContextBench requests. Under `mgr_choice`,
+actors frequently ask when directly prompted, though 2B managers still struggle to apply
+effective edits:
 
-   | actor | level | `none` | 4B manager | 9B manager | 27B manager |
-   |---|---|---|---|---|---|
-   | 0.8B | K4-C24 | 0.33 | 0.24 | 0.16 | 0.97 |
-   | 2B | K4-C24 | 0.33 | 0.34 | 0.16 | 1.00 |
-   | 4B | K4-C24 | 0.33 | — | 0.16 | 0.80 |
-   | 0.8B / 2B / 4B | K8-C48 | 0.15–0.17 | 0.17 / 0.17 / — | 0.05–0.06 | 0.27–0.31 |
-
-   The 9B manager lowers every actor on every seed (0/7–0/8): it deletes blocks without first copying
-   the needles (it wrote no `note` in 347 events; 81% of its K4-C24 events applied, and 30 replies were
-   runaway id lists that hit the output cap). The v8 prompt was tuned while watching the 27B manager,
-   and under the early prompts (v1/v2) the 27B manager failed the same way (0.17 / 0.00 on 2B K4-C24).
-   Prompt-variant check (round 27): two generic additions to v8, `example` (one worked
-   note-then-delete reply) and `mustnote` (the copy rule stated as a requirement), same cells:
-
-   | manager, prompt | 2B K4-C24 | 2B K8-C48 | 4B K4-C24 | 4B K8-C48 |
-   |---|---|---|---|---|
-   | 9B v8 | −0.18 (0/8) | −0.09 (0/8) | −0.17 (0/8) | −0.10 (0/8) |
-   | 9B +example | +0.03 (4/3) | +0.07 (7/1) | −0.04 (2/5) | −0.02 (3/5) |
-   | 9B +mustnote | −0.20 (0/8) | −0.05 (2/6) | −0.17 (0/8) | −0.10 (0/8) |
-   | 27B v8 | +0.67 (8/0) | +0.17 (8/0) | +0.46 (8/0) | +0.11 (8/0) |
-   | 27B +example | +0.04 (8/0) | +0.02 (6/2) | | |
-   | 27B +mustnote | +0.62 (8/0) | +0.26 (8/0) | | |
-
-   (difference vs `none` run in the same job; 27B v8 from the pooled grid.) The worked example
-   removes the 9B manager's harm but does not make it help (it notes in 31 of 208 events); stating the
-   rule changes nothing (4 of 231). No prompt brought 9B near 27B. The prompt matters as much for 27B:
-   `example` drops it to `none` level (it notes once at the first event, then only deletes, the v6
-   failure), while `mustnote` keeps K4-C24 and improves K8-C48 (0.40 vs 0.31 under v8).
-
-   Paraphrases (round 28): four full rewrites of v8 with the same content and edit syntax and no
-   example (`para1` terse bullets, `para2` prose, `para3` numbered procedure, `para4` rules plus a
-   checklist), 2B actor, difference vs `none`:
-
-   | manager, prompt | K4-C24 | K8-C48 |
-   |---|---|---|
-   | 9B para1 / para2 / para3 / para4 | 0.00 (0/0) / −0.10 (0/4) / −0.16 (0/6) / −0.17 (0/6) | −0.02 (1/2) / −0.10 (0/8) / −0.07 (0/8) / −0.08 (0/8) |
-   | 27B para1 / para2 / para3 / para4 | +0.35 / +0.61 / +0.67 / +0.17 (8/0 each) | +0.20 / +0.39 / +0.21 / +0.05 (8/0 each) |
-
-   Over the seven wordings (v8, `example`, `mustnote`, four paraphrases) the 9B manager never helps
-   and is significantly harmful in at least one cell under five; under the paraphrases it wrote no
-   note in 445 events (under `para1` all 24 K4-C24 replies were runaway delete lists cut off at the
-   4,096-token cap, so nothing applied). The 27B manager beats `none` on 8/8 seeds in 13 of 14 cells,
-   but by +0.02 to +0.67, and its score tracks how often it notes before deleting (`para3`: notes in
-   32/32 K4-C24 events, 1.00 on every seed; `para4`: 13/32, 0.51). The direction of the 9B/27B gap
-   is robust to wording; its size is not.
-
-   Manager thinking (round 28): v8 with thinking on for the manager only (actor unchanged, manager
-   output cap 16,384), means:
-
-   | actor | level | `none` | 9B | 9B thinking | 27B | 27B thinking | 27B − 9B, both thinking |
-   |---|---|---|---|---|---|---|---|
-   | 2B | K4-C24 | 0.33 | 0.16 | 0.66 | 1.00 | 0.93 | +0.27 (7/1) |
-   | 2B | K8-C48 | 0.15 | 0.06 | 0.34 | 0.31 | 0.63 | +0.29 (6/2) |
-   | 4B | K4-C24 | 0.33 | 0.16 | 0.43 | 0.80 | 0.83 | +0.40 (8/0) |
-   | 4B | K8-C48 | 0.16 | 0.06 | 0.23 | 0.27 | 0.82 | +0.59 (8/0) |
-
-   Thinking turns the 9B manager from harmful to helpful with the 2B actor (vs 9B without thinking
-   +0.51 and +0.28, 8/0 each; vs `none` +0.33 (7/0, p=0.016) and +0.20 (6/0, p=0.031)); with the 4B
-   actor its gain over `none` is not significant (+0.10, +0.07). It rarely notes (3 of 234 events)
-   and instead replaces chunk blocks with their needle lines or deletes selectively. The 27B manager
-   with thinking is the best manager so far: at K8-C48, where every manager without thinking stayed
-   near 0.3, it reaches 0.63 (2B) and 0.82 (4B; +0.54 over 27B without thinking, 8/0), noting in 42 of
-   93 and 81 of 128 events. Thinking costs 5–8K output tokens per manager call; 8–42% of calls per
-   cell hit the 16,384 cap before the answer (no edit), the 27B thinking jobs took 4–6 h instead of
-   ~0.5 h, and 5 of 32 27B-thinking episodes ended at `max_steps` (scores are lower bounds). So
-   editing judgment depends on both size and reasoning: reasoning alone rescues 9B with the 2B actor,
-   and with reasoning on both, 27B stays ahead (8/0 with the 4B actor). Findings 1–2 and the ladder
-   above are without thinking.
-
-8. **A 27B compactor costs about (manager size / actor size) × the actor's compute: cheaper than a
-   27B system, far above a rule.** Prefix-reuse FLOPs (CLM Eq. 8–9, constants from each
-   `config.json`; the 27B gives CLM's 48.70 GFLOP/token and 3.93×10⁵ per query-key pair) with the
-   prefix-cache hits vLLM measured, and GPU-seconds (summed call latency; actor and manager share one
-   H200, one call at a time). Means per episode from `docs/tables/cost_needle.md`, which covers only
-   runs that logged cache hits (rounds 25–28):
-
-   | level | system | reward | PFLOPs | manager share | GPU-s |
-   |---|---|---|---|---|---|
-   | K4-C24 | 2B `none` | 0.33 | 0.16 | – | 3 |
-   | K4-C24 | 2B + `rule_needle` | 1.00 | 0.56 | – | 10 |
-   | K4-C24 | 2B + 9B manager | 0.16 | 3.7 | 89% | 80 |
-   | K4-C24 | 2B + 9B manager, thinking | 0.66 | 4.2 | 92% | 190 |
-   | K4-C24 | 2B + 27B manager | 0.99 | 7.5 | 94% | 90 |
-   | K4-C24 | 2B + 27B manager, thinking | 0.93 | 10.0 | 95% | 356 |
-   | K4-C24 | 27B `none` | 0.29 | 2.4 | – | 53 |
-   | K4-C24 | 27B `self` | 0.40 | 13.0 | 10% | 576 |
-   | K4-C24 | 27B `peer_same` | 0.77 | 28.5 | 48% | 1,312 |
-   | K8-C48 | 2B `none` | 0.15 | 0.18 | – | 5 |
-   | K8-C48 | 2B + `rule_needle` | 1.00 | 1.6 | – | 35 |
-   | K8-C48 | 2B + 9B manager, thinking | 0.34 | 6.7 | 93% | 423 |
-   | K8-C48 | 2B + 27B manager (`para2`) | 0.53 | 18.7 | 96% | 281 |
-   | K8-C48 | 2B + 27B manager, thinking | 0.63 | 28.2 | 97% | 1,503 |
-   | K8-C48 | 4B + 27B manager, thinking | 0.82 | 34.8 | 91% | 2,027 |
-
-   - The actor reads each chunk about once (about 73% of its prompt tokens are cache hits). A peer
-     manager re-reads the whole current context (~30K Qwen tokens) at every event and gets almost no
-     cache hits, because each event follows the previous event's edits and the request starts with
-     the changing context size. So manager compute ≈ C_token(manager) / C_token(actor) × actor
-     compute: under the 27B v8 manager, measured 17× for the 2B actor (ratio of constants 17.7),
-     6.4× for 4B (6.8) and 3.7× for 9B (3.5). The self-manager continues the actor's own cache
-     (92–96% hits), its one structural cost advantage.
-   - A small actor with a 27B compactor beats the 27B model managed by a second 27B session at
-     about a quarter of the FLOPs and a fifteenth of the GPU time (2B + 27B: 0.99, 7.5 PF, 90 s;
-     27B `peer_same`: 0.77, 28.5 PF, 1,312 s). The task-aware rule reaches the same score at 1/13 of
-     the FLOPs.
-   - Thinking costs more in time than in FLOPs, because decode is memory-bound. At K4-C24 the 27B
-     manager with thinking uses 1.3× the FLOPs and 4× the GPU time of v8 for no gain; at K8-C48 it
-     adds +0.10 over the best wording without thinking (`para2`) for 1.5× the FLOPs and 5× the GPU
-     time.
-   - `none` is cheap because it stops at the budget wall after about 7 of 24 (K4-C24) or 48 (K8-C48)
-     operations. FLOPs omit norms, softmax and the DeltaNet state update; GPU-seconds are batch-1
-     calls on a shared H200 and do not transfer to other deployments.
+| Task | Actor | ASK at first check | Any request | Any edit | Sessions with edits |
+|---|---|---|---|---|---|
+| Needle Retention | 2B | 9/16 | 12/16 | 4/16 | 8/36 |
+| Needle Retention | 4B | 13/16 | 16/16 | 16/16 | 41/55 |
+| KV Store | 2B | 9/16 | 15/16 | 3/16 | 5/48 |
+| KV Store | 4B | 1/16 | 15/16 | 14/16 | 20/27 |
+| BrowseComp-Plus | 2B | 89/100 | 94/100 | 19/100 | 23/319 |
+| BrowseComp-Plus | 4B | 25/100 | 99/100 | 98/100 | 247/331 |
 
 ## Limits
 
-- **Novelty.** Archive-and-recall beating deletion (finding 5) and "small actor + large helper at
-  lower cost" are known (ARC, MemGPT, VISTA; Minions, advisor models, the Proactive Memory Agent,
-  arXiv 2607.08716). Untrained managers hurting is also reported (AdaCoM's untrained 4B manager; an
-  untrained Qwen3.5-27B memory agent in 2607.08716). What we have not found elsewhere: a within-family
-  ladder of a larger model editing a smaller actor's live context, against a same-weights
-  separate-session control, crossed with delete vs archive.
-- **Prompt and decoding.** Edit protocol v1–v8 was tuned on the 27B manager with 2B/4B actors (seeds
-  46–49). Most results are greedy with thinking off; the 27B role effect does not survive sampling.
-  Manager thinking raises both the 9B and 27B managers a lot (finding 7), so the results without it
-  understate what these models can do as managers; the 27B gain without thinking varies from +0.02
-  to +0.67 across seven zero-shot wordings.
-- **Sample.** Seeds change words, values and queried keys, not the layout of a level; `none` is often
-  constant (0.333 on Needle K4-C24), so paired tests are close to one-sample tests. Greedy outputs vary
-  with server state (deviation D1), so repeated instances are near-repeats.
-- **Scope.** Two synthetic tasks, one model family, one trigger (18,432), untrained managers.
-- Under sampling, most managed 27B episodes at K8-C48 end at the turn cap; doubling it changed means by
-  +0.02, so the cap is not driving those results.
+One model family (Qwen3.5). BM25 instead of the stronger embedding retriever: the 27B's
+50% is near the paper's 59.4% (Qwen3.6-27B), and the 9B's 21% is below its 39.9%. 100
+questions. Nominal FLOPs ignore attention and Qwen3.5's linear-attention layers.
+ContextBench seeds share each level's layout. Failure policy: episodes that hit the 2 GB
+container memory limit (8) or the 6-hour agent limit (1) count as failures;
+infrastructure errors (container start timeout, malformed log, HTTP error, jobs
+cancelled under a QOS limit or killed by host OOM) were rerun.
+
+## Reproduction
+
+See [README.md](../README.md) for local verification and full Slurm cluster reproduction commands.
