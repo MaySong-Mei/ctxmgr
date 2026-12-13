@@ -1,21 +1,27 @@
-# Python-generated files
+# Python
 __pycache__/
 *.py[oc]
 build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
-.venv
+.venv/
 
-# Large / generated artifacts — keep on the cluster project dir, not in git
+# Large / generated artifacts (keep out of git)
 models/
 hf_cache/
 results/
 runs/
 logs/
 *.safetensors
+*.gguf
+*.bin
+*.sif
 slurm-*.out
 .env
+.env.*
 .DS_Store
